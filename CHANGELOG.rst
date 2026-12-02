@@ -2,6 +2,18 @@
 Changelog for package yolo_rgbd_detector
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Unreleased
+----------
+* Open-vocabulary models (YOLO-World, YOLOE): the request ``classes`` are text
+  prompts. New ``vocabulary`` parameter (``auto``, ``open``, ``closed``).
+* ``save_rgbd``: record RGB-D frames from a camera as test samples.
+* ``detect_folder``: run the detector on a folder of samples, results in
+  ``~/.ros/yolo_rgbd_detection_test``; ``test/test_detect_folder.py`` runs it on
+  ``test/data``.
+* Debug image colors from the class name (stable with open vocabularies).
+* Fix: request errors crashed the service on ROS distributions without
+  ``Logger.warn`` (now ``warning``).
+
 0.1.0 (2026-11-17)
 ------------------
 * First release.

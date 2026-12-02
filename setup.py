@@ -19,6 +19,17 @@ from setuptools import find_packages, setup
 
 package_name = 'yolo_rgbd_detector'
 
+
+def tree(src, dst):
+    """data_files entries for every file under src (test samples)."""
+    entries = []
+    for root, _, files in os.walk(src):
+        if files:
+            entries.append((os.path.join(dst, os.path.relpath(root, src)),
+                            [os.path.join(root, f) for f in sorted(files)]))
+    return entries
+
+
 setup(
     name=package_name,
     version='0.1.0',
@@ -29,7 +40,7 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
         (os.path.join('share', package_name, 'docs'), glob('docs/*.md')),
-    ],
+    ] + tree('test/data', os.path.join('share', package_name, 'test', 'data')),
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Manuel Beschi',
@@ -41,6 +52,8 @@ setup(
         'console_scripts': [
             'detector_node = yolo_rgbd_detector.detector_node:main',
             'detect_once = yolo_rgbd_detector.detect_once:main',
+            'save_rgbd = yolo_rgbd_detector.save_rgbd:main',
+            'detect_folder = yolo_rgbd_detector.detect_folder:main',
         ],
     },
 )
