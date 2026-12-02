@@ -27,6 +27,7 @@ See ``docs/API.md`` for the full description.
 
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Tuple
+import zlib
 
 import cv2
 from cv_bridge import CvBridge
@@ -77,9 +78,9 @@ YOLO = None
 IDENTITY = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
 
 
-def class_color(class_id: int) -> tuple:
-    """Return a stable, distinct BGR color (0-255) for a class id."""
-    hue = int((class_id * 0.618033988749895 % 1.0) * 179)
+def class_color(class_name: str) -> tuple:
+    """Return a stable BGR color (0-255) for a class name."""
+    hue = int((zlib.crc32(class_name.encode()) * 0.618033988749895 % 1.0) * 179)
     hsv = np.uint8([[[hue, 200, 255]]])
     b, g, r = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
     return int(b), int(g), int(r)
@@ -102,8 +103,9 @@ class RequestError(ValueError):
 class YoloRgbdDetector(Node):
     """Detect objects with YOLO and locate them in 3D."""
 
-    def __init__(self) -> None:
-        super().__init__('yolo_rgbd_detector')
+    def __init__(self, **kwargs) -> None:
+        super().__init__('yolo_rgbd_detector', **kwargs)
+        self.last_debug_images: List[np.ndarray] = []  # annotated views of the last call
         self._declare_parameters()
         self._p = self._read_parameters()
 
@@ -113,8 +115,16 @@ class YoloRgbdDetector(Node):
             YOLO = _YOLO
         self.get_logger().info(f"Loading YOLO model '{self._p['model']}'")
         self._model = YOLO(self._p['model'])
-        self._class_names: Dict[int, str] = dict(self._model.names)
-        self._default_classes = self._resolve_classes(self._p['classes'])
+        self._open_vocabulary = self._is_open_vocabulary()
+        self._active_prompts: Optional[Tuple[str, ...]] = None  # classes set in the model
+        self._class_names: Dict[int, str] = (
+            {} if self._open_vocabulary else self._names_dict(self._model.names))
+        if self._open_vocabulary:
+            if self._p['classes']:  # embed the default prompts now, not at the first call
+                self._set_prompts(self._p['classes'])
+            self._default_classes = None
+        else:
+            self._default_classes = self._resolve_classes(self._p['classes'])
 
         self._bridge = CvBridge()
         # The service waits for TF: with the MultiThreadedExecutor of main() the
@@ -129,15 +139,21 @@ class YoloRgbdDetector(Node):
         # One request at a time: inference is not thread-safe.
         self.create_service(DetectObjects, '~/detect', self._srv_detect,
                             callback_group=MutuallyExclusiveCallbackGroup())
-        self.get_logger().info(
-            f'Ready: service ~/detect, {len(self._class_names)} classes, '
-            f"default filter: {self._p['classes'] or 'all'}")
+        if self._open_vocabulary:
+            self.get_logger().info(
+                'Ready: service ~/detect, open vocabulary, default classes: '
+                f"{self._p['classes'] or 'none (requests must give classes)'}")
+        else:
+            self.get_logger().info(
+                f'Ready: service ~/detect, {len(self._class_names)} classes, '
+                f"default filter: {self._p['classes'] or 'all'}")
 
     # ------------------------------------------------------------------------
     # Parameters
     # ------------------------------------------------------------------------
     def _declare_parameters(self) -> None:
         self.declare_parameter('model', 'yolo11n-seg.pt')
+        self.declare_parameter('vocabulary', 'auto')
         self.declare_parameter('device', '')
         self.declare_parameter('confidence_threshold', 0.5)
         self.declare_parameter('iou_threshold', 0.45)
@@ -158,8 +174,8 @@ class YoloRgbdDetector(Node):
         self.declare_parameter('publish_debug', True)
 
     def _read_parameters(self) -> dict:
-        names = ['model', 'device', 'confidence_threshold', 'iou_threshold', 'image_size',
-                 'use_mask', 'roi_scale', 'min_depth', 'max_depth', 'depth_scale',
+        names = ['model', 'vocabulary', 'device', 'confidence_threshold', 'iou_threshold',
+                 'image_size', 'use_mask', 'roi_scale', 'min_depth', 'max_depth', 'depth_scale',
                  'min_depth_band', 'min_points', 'exclude_occluders', 'box_mode', 'merge_distance',
                  'merge_size_factor', 'tf_timeout', 'publish_debug']
         p = {n: self.get_parameter(n).value for n in names}
@@ -169,9 +185,44 @@ class YoloRgbdDetector(Node):
             p['classes'] = []
         if not 0.0 < p['roi_scale'] <= 1.0:
             raise ValueError(f"roi_scale must be in (0, 1], got {p['roi_scale']}")
+        if p['vocabulary'] not in ('auto', 'open', 'closed'):
+            raise ValueError(
+                f"vocabulary must be 'auto', 'open' or 'closed', got {p['vocabulary']}")
         if p['box_mode'] not in ('yaw', 'axis_aligned'):
             raise ValueError(f"box_mode must be 'yaw' or 'axis_aligned', got {p['box_mode']}")
         return p
+
+    @staticmethod
+    def _names_dict(names) -> Dict[int, str]:
+        return dict(names) if isinstance(names, dict) else dict(enumerate(names))
+
+    def _is_open_vocabulary(self) -> bool:
+        """Tell whether the classes are text prompts (YOLO-World, YOLOE)."""
+        promptable = hasattr(self._model, 'set_classes')  # YOLOWorld and YOLOE only
+        mode = self._p['vocabulary']
+        if mode == 'open' and not promptable:
+            raise ValueError(f"vocabulary 'open': model '{self._p['model']}' does not take "
+                             'text prompts (use a YOLO-World or YOLOE model)')
+        if mode == 'auto':
+            # Prompt-free YOLOE (*-pf) models have a large built-in vocabulary: closed.
+            return promptable and '-pf' not in self._p['model']
+        return mode == 'open'
+
+    def _set_prompts(self, prompts: List[str]) -> None:
+        """Set the text prompts of an open-vocabulary model (cached: costly)."""
+        key = tuple(prompts)
+        if key == self._active_prompts:
+            return
+        bad = [c for c in prompts if not c.strip()]
+        if bad or len(set(key)) != len(key):
+            raise RequestError(f'Invalid or repeated classes: {list(prompts)}')
+        self.get_logger().info(f'Setting text prompts {list(prompts)}')
+        if type(self._model).__name__ == 'YOLOE':  # older versions need the embeddings
+            self._model.set_classes(list(prompts), self._model.get_text_pe(list(prompts)))
+        else:                                     # YOLO-World
+            self._model.set_classes(list(prompts))
+        self._active_prompts = key
+        self._class_names = dict(enumerate(prompts))
 
     def _resolve_classes(self, names: List[str]) -> Optional[List[int]]:
         """Map class names to model ids. None keeps all classes."""
@@ -189,8 +240,7 @@ class YoloRgbdDetector(Node):
     def _srv_detect(self, req: DetectObjects.Request, res: DetectObjects.Response):
         try:
             views = self._prepare_views(req)
-            classes = (self._resolve_classes(list(req.classes)) if req.classes
-                       else self._default_classes)
+            classes = self._request_classes([c for c in req.classes if c])
             min_score = req.min_score if req.min_score > 0.0 else self._p['confidence_threshold']
             target = req.target_frame or views[0].header.frame_id
 
@@ -203,7 +253,7 @@ class YoloRgbdDetector(Node):
                 annotated.append(self._annotate(view, dets))
         except (RequestError, TransformException) as err:
             res.success, res.message = False, str(err)
-            self.get_logger().warn(f'detect: {err}')
+            self.get_logger().warning(f'detect: {err}')
             return res
 
         flat = [d for dets in per_view for d in dets]
@@ -225,8 +275,20 @@ class YoloRgbdDetector(Node):
         res.success = True
         res.message = (f'{len(res.objects)} objects ({n3d} with 3D) in {len(views)} view(s), '
                        f"frame '{target}'")
+        self.last_debug_images = annotated
         self._publish_debug(views, annotated, target_header, objects)
         return res
+
+    def _request_classes(self, names: List[str]) -> Optional[List[int]]:
+        """Return the class filter of a request (None = all model classes)."""
+        if not self._open_vocabulary:
+            return self._resolve_classes(names) if names else self._default_classes
+        prompts = names or self._p['classes']
+        if not prompts:
+            raise RequestError('Open-vocabulary model: give classes in the request or '
+                               'set the classes parameter')
+        self._set_prompts(prompts)
+        return None  # the prompts are the whole vocabulary
 
     # ------------------------------------------------------------------------
     # Views
@@ -416,9 +478,8 @@ class YoloRgbdDetector(Node):
         if self._pub_debug is None:
             return view.bgr
         img = view.bgr.copy()
-        by_name = {v: k for k, v in self._class_names.items()}
         for d in dets:
-            bgr = class_color(by_name.get(d.class_name, 0))
+            bgr = class_color(d.class_name)
             x1, y1, x2, y2 = (int(round(v)) for v in d.box)
             cv2.rectangle(img, (x1, y1), (x2, y2), bgr, 2)
             u, v = (int(round(c)) for c in d.centroid_2d)

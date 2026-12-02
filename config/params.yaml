@@ -5,11 +5,16 @@ yolo_rgbd_detector:
     # Ultralytics weights: a name (downloaded on first use) or a path to a .pt file.
     # A segmentation model (*-seg.pt) gives masks: better points, centroid and color.
     model: "yolo11n-seg.pt"
+    # Open vocabulary: with a YOLO-World (yolov8s-worldv2.pt) or YOLOE
+    # (yoloe-11s-seg.pt, gives masks) model the classes are free-text prompts.
+    # "auto" detects it from the model; "open" / "closed" force it.
+    vocabulary: "auto"
     device: ""                  # "" = auto, "cpu", "cuda:0", ...
     confidence_threshold: 0.5   # default min score (requests can override)
     iou_threshold: 0.45
     image_size: 640
     # Default class filter (requests can override). Leave commented for all classes.
+    # Open vocabulary: default prompts; without them every request must give classes.
     # classes: ["cup", "bowl", "bottle"]
 
     # --- 3D ------------------------------------------------------------------

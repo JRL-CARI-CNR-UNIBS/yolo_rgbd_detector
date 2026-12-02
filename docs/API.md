@@ -15,7 +15,7 @@ The node only works on request: it has no camera subscriptions.
 | `camera_infos` | `sensor_msgs/CameraInfo[]` | Intrinsics of the color camera (`k`) |
 | `point_clouds` | `sensor_msgs/PointCloud2[]` | Point cloud of each view |
 | `target_frame` | `string` | Frame of the 3D outputs. Empty = frame of view 0 |
-| `classes` | `string[]` | Keep only these class names. Empty = `classes` parameter |
+| `classes` | `string[]` | Keep only these class names (open vocabulary: text prompts). Empty = `classes` parameter |
 | `min_score` | `float32` | Minimum score. 0 = `confidence_threshold` parameter |
 | `merge_views` | `bool` | Merge detections of the same object in different views |
 
@@ -83,7 +83,8 @@ merged.
 `success: false` with a message for: no input; arrays of different lengths;
 missing camera info; zero focal length; unsupported depth encoding; depth and
 color of different sizes; unorganized cloud without color image; organized
-cloud without color field; unknown class names; TF lookup failure.
+cloud without color field; unknown class names (closed vocabulary); no classes
+or repeated classes (open vocabulary); TF lookup failure.
 
 ## Topics (published after every successful call)
 
@@ -99,11 +100,12 @@ Disable both with `publish_debug: false`.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `model` | string | `yolo11n-seg.pt` | Ultralytics weights: a name (downloaded on first use) or a path |
+| `vocabulary` | string | `auto` | `auto`, `open` or `closed`. Open (YOLO-World, YOLOE): `classes` are text prompts. `auto` = open for promptable models, except prompt-free YOLOE (`*-pf`) |
 | `device` | string | `""` | `""` = auto, `cpu`, `cuda:0`, ... |
 | `confidence_threshold` | double | 0.5 | Default `min_score` |
 | `iou_threshold` | double | 0.45 | Non-maximum suppression |
 | `image_size` | int | 640 | Inference size |
-| `classes` | string[] | unset | Default class filter (unset = all classes) |
+| `classes` | string[] | unset | Default class filter (unset = all classes). Open vocabulary: default prompts (unset = requests must give classes) |
 | `use_mask` | bool | true | Use segmentation masks when available |
 | `roi_scale` | double | 0.5 | Without mask: fraction of the box used, (0, 1] |
 | `min_depth` | double | 0.1 | Points closer than this (camera z, m) are discarded |
@@ -126,6 +128,8 @@ Parameters are read at startup.
 |---|---|
 | `detector_node` | The service node |
 | `detect_once` | Command line client: grabs one frame from a camera namespace and prints the objects (`--camera`, `--target-frame`, `--classes`, `--min-score`, `--service`, `--timeout`) |
+| `save_rgbd` | Saves RGB-D frames of a camera namespace as test samples (`--camera`, `--output-dir` = `~/.ros/yolo_rgbd_samples`, `--name`, `--classes`, `--expected cup=2`, `--min-score`, `--count`, `--period`, `--interactive`, `--timeout`) |
+| `detect_folder` | Runs the detector in-process on a folder of samples, writes `annotated.png`, `depth.png`, `result.yaml` per sample and `summary.yaml` (`--data` = installed `test/data`, `--output` = `~/.ros/yolo_rgbd_detection_test`, `--params-file`, `--model`, `--vocabulary`, `--device`, `--classes`, `--min-score`); exit code 1 on FAIL or ERROR |
 
 ## Launch file
 
@@ -134,7 +138,23 @@ Parameters are read at startup.
 
 ## Python modules
 
-All modules except `detector_node` and `detect_once` are ROS-free and unit tested.
+All modules except `detector_node`, `detect_once`, `save_rgbd` and
+`detect_folder` are ROS-free and unit tested.
+
+### `yolo_rgbd_detector.rgbd_sample`
+
+Sample directory: `color.png` (BGR), `depth.png` (uint16, mm, aligned to
+color), `sample.yaml` (`camera: {frame_id, width, height, k, d,
+distortion_model}`, `source`, `stamp`, `classes`, `min_score`, `expected`).
+
+| Function / class | Description |
+|---|---|
+| `RgbdSample` | One frame with camera and test metadata |
+| `save_sample(path, s)`, `load_sample(path)` | Write / read a sample directory |
+| `find_samples(root)` | Sample directories under root (or root itself), sorted |
+| `depth_to_mm(raw, encoding)` | `16UC1` / `32FC1` depth to uint16 mm |
+| `check_expected(expected, class_names)` | Mismatches between expected counts and detections |
+| `depth_preview(depth_mm)` | Color-mapped depth for inspection |
 
 ### `yolo_rgbd_detector.geometry`
 

@@ -28,6 +28,10 @@ ros2 interface show object_detection_msgs/srv/DetectObjects
 Use another model with `model:=/path/to/best.pt`, or copy
 `config/params.yaml`, edit it and pass `params_file:=...`.
 
+For objects outside COCO use an open-vocabulary model and name them in the
+request: `model:=yoloe-11s-seg.pt`, then `--classes "screwdriver" "cardboard box"`
+in `detect_once` (see README, *Open vocabulary*).
+
 ## 2. One detection from a camera
 
 Start a RealSense with the depth aligned to color:

@@ -112,11 +112,29 @@ Main parameters (see [docs/API.md](docs/API.md) for all of them):
 | Parameter | Default | Meaning |
 |---|---|---|
 | `model` | `yolo11n-seg.pt` | YOLO weights (name or path); `-seg` models give masks |
+| `vocabulary` | `auto` | `open` for YOLO-World / YOLOE: classes are text prompts (see below) |
 | `confidence_threshold` | 0.5 | Default minimum score |
 | `classes` | all | Default class filter |
 | `box_mode` | `yaw` | `yaw` (rotated about target z) or `axis_aligned` |
 | `exclude_occluders` | true | Remove the pixels of objects in front |
 | `merge_distance` | 0.1 m | Gate for merging views |
+
+## Open vocabulary (YOLO-World, YOLOE)
+
+With a YOLO-World (`yolov8s-worldv2.pt`) or YOLOE (`yoloe-11s-seg.pt`) model
+the `classes` of the request are free-text prompts, not COCO names:
+`classes: ["cup", "red screwdriver", "cardboard box"]`. The detected
+`class_name` is the prompt. Prefer YOLOE `-seg` models: YOLO-World gives no
+masks, so the 3D points come from the central `roi_scale` part of the box.
+
+- Classes are required: from the request or from the `classes` parameter
+  (an empty request uses the parameter).
+- Changing the prompts re-encodes them with the text model (CLIP / MobileCLIP):
+  the first call with a new set is slower; the same set is cached.
+- The text model is downloaded on first use: on an offline machine run the node
+  once with network, or copy the Ultralytics weights directory.
+- Prompt-free YOLOE models (`*-pf.pt`) have a fixed built-in vocabulary and are
+  used as closed-vocabulary models.
 
 ## How the 3D box is computed
 
@@ -151,8 +169,51 @@ along the viewing direction. Several views (with `merge_views`) reduce this.
 colcon test --packages-select yolo_rgbd_detector --event-handlers console_direct+
 ```
 
-Unit tests cover geometry, point cloud parsing, multi-view merge and colors;
-they do not need YOLO.
+Unit tests cover geometry, point cloud parsing, multi-view merge, colors and
+the sample files; they do not need YOLO. `test/test_detect_folder.py` runs the
+detector on the recorded frames of `test/data` (skipped without Ultralytics or
+without samples; model from `config/params.yaml` or `$YOLO_RGBD_TEST_MODEL`).
+
+### Test on recorded frames
+
+**1. Record frames from the cell.** Start the cell with the wrist RealSense
+(depth aligned to color: `align_depth.enable: true`), put the objects in
+view, then, in any environment with this package (Ultralytics not needed):
+
+```bash
+ros2 run yolo_rgbd_detector save_rgbd --camera wrist --name two_cups \
+    --classes cup bowl --expected cup=2 bowl=0
+```
+
+It writes `~/.ros/yolo_rgbd_samples/two_cups/` (`color.png`, `depth.png` in
+mm, `sample.yaml`). Other options: `--count 5 --period 2` (one frame every 2 s,
+moving the robot meanwhile), `--interactive` (ENTER saves a frame),
+`--output-dir`. Fixed RealSense cameras: `--camera rs1/rs1`. `classes` and
+`expected` can also be edited later in `sample.yaml`; samples without
+`expected` are only run, not checked.
+
+From a bag instead: play it (`ros2 bag play ...`) and run `save_rgbd` while it
+plays; the bag must contain `color/image_raw`, `aligned_depth_to_color/image_raw`
+and `color/camera_info`.
+
+**2. Add them to the tests.** Copy the directories into `test/data/` and
+rebuild (they are installed in `share/yolo_rgbd_detector/test/data`).
+
+**3. Run.**
+
+```bash
+ros2 run yolo_rgbd_detector detect_folder                 # installed test/data
+ros2 run yolo_rgbd_detector detect_folder --data ~/.ros/yolo_rgbd_samples \
+    --model yoloe-11s-seg.pt                               # any folder, any model
+```
+
+The detector node runs in-process (no camera, no TF; 3D in the camera frame).
+Results in `~/.ros/yolo_rgbd_detection_test/` (`--output` to change):
+`<sample>/annotated.png`, `<sample>/depth.png` (color-mapped, to check the
+alignment), `<sample>/result.yaml` (objects with class, score, color, 3D box)
+and `summary.yaml`. Each sample is PASS / FAIL (expected counts), DONE (no
+`expected`) or ERROR; the exit code is 1 on FAIL or ERROR. `--classes` and
+`--min-score` override the samples, `--params-file` the detector parameters.
 
 ## Documentation
 
